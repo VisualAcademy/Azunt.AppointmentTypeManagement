@@ -3,98 +3,98 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace Azunt.AppointmentTypeManagement
+namespace Azunt.AppointmentTypeManagement;
+
+/// <summary>
+/// 각 테넌트 DB 및 마스터 DB에 AppointmentsTypes 테이블을
+/// "없으면 생성, 있으면 누락 컬럼만 추가" 방식으로 안전하게 보정합니다.
+/// 재실행해도 안전한(idempotent) 구조입니다.
+/// </summary>
+public class AppointmentsTypesTableBuilder
 {
-    /// <summary>
-    /// 각 테넌트 DB 및 마스터 DB에 AppointmentsTypes 테이블을
-    /// "없으면 생성, 있으면 누락 컬럼만 추가" 방식으로 안전하게 보정합니다.
-    /// 재실행해도 안전한(idempotent) 구조입니다.
-    /// </summary>
-    public class AppointmentsTypesTableBuilder
+    private readonly string _connectionString;
+    private readonly ILogger<AppointmentsTypesTableBuilder> _logger;
+
+    public AppointmentsTypesTableBuilder(
+        string connectionString,
+        ILogger<AppointmentsTypesTableBuilder> logger)
     {
-        private readonly string _connectionString;
-        private readonly ILogger<AppointmentsTypesTableBuilder> _logger;
+        _connectionString = connectionString;
+        _logger = logger;
+    }
 
-        public AppointmentsTypesTableBuilder(
-            string connectionString,
-            ILogger<AppointmentsTypesTableBuilder> logger)
+    public void BuildMasterDatabase()
+    {
+        try
         {
-            _connectionString = connectionString;
-            _logger = logger;
+            EnsureAppointmentsTypesTable(_connectionString);
+            _logger.LogInformation("AppointmentsTypes table processed (master DB).");
         }
-
-        public void BuildMasterDatabase()
+        catch (Exception ex)
         {
+            _logger.LogError(ex, "Error processing AppointmentsTypes table (master DB).");
+        }
+    }
+
+    public void BuildTenantDatabases()
+    {
+        var tenantConnectionStrings = GetTenantConnectionStrings();
+
+        for (int i = 0; i < tenantConnectionStrings.Count; i++)
+        {
+            var connStr = tenantConnectionStrings[i];
+            var tenantIndex = i + 1;
+
             try
             {
-                EnsureAppointmentsTypesTable(_connectionString);
-                _logger.LogInformation("AppointmentsTypes table processed (master DB).");
+                EnsureAppointmentsTypesTable(connStr);
+                _logger.LogInformation("AppointmentsTypes table processed (tenant DB #{Index}).", tenantIndex);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error processing AppointmentsTypes table (master DB).");
+                _logger.LogError(ex, "Error processing tenant DB #{Index}.", tenantIndex);
             }
         }
+    }
 
-        public void BuildTenantDatabases()
+    private List<string> GetTenantConnectionStrings()
+    {
+        var result = new List<string>();
+
+        using var connection = new SqlConnection(_connectionString);
+        connection.Open();
+
+        using var cmd = new SqlCommand("SELECT ConnectionString FROM dbo.Tenants", connection);
+        using var reader = cmd.ExecuteReader();
+
+        while (reader.Read())
         {
-            var tenantConnectionStrings = GetTenantConnectionStrings();
-
-            for (int i = 0; i < tenantConnectionStrings.Count; i++)
+            var connStr = reader["ConnectionString"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(connStr))
             {
-                var connStr = tenantConnectionStrings[i];
-                var tenantIndex = i + 1;
-
-                try
-                {
-                    EnsureAppointmentsTypesTable(connStr);
-                    _logger.LogInformation("AppointmentsTypes table processed (tenant DB #{Index}).", tenantIndex);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error processing tenant DB #{Index}.", tenantIndex);
-                }
+                result.Add(connStr);
             }
         }
 
-        private List<string> GetTenantConnectionStrings()
-        {
-            var result = new List<string>();
+        return result;
+    }
 
-            using var connection = new SqlConnection(_connectionString);
-            connection.Open();
+    private void EnsureAppointmentsTypesTable(string connectionString)
+    {
+        using var connection = new SqlConnection(connectionString);
+        connection.Open();
 
-            using var cmd = new SqlCommand("SELECT ConnectionString FROM dbo.Tenants", connection);
-            using var reader = cmd.ExecuteReader();
-
-            while (reader.Read())
-            {
-                var connStr = reader["ConnectionString"]?.ToString();
-                if (!string.IsNullOrWhiteSpace(connStr))
-                {
-                    result.Add(connStr);
-                }
-            }
-
-            return result;
-        }
-
-        private void EnsureAppointmentsTypesTable(string connectionString)
-        {
-            using var connection = new SqlConnection(connectionString);
-            connection.Open();
-
-            using var checkTableCmd = new SqlCommand(@"
+        using var checkTableCmd = new SqlCommand(@"
 SELECT COUNT(*)
 FROM INFORMATION_SCHEMA.TABLES
 WHERE TABLE_SCHEMA = 'dbo'
   AND TABLE_NAME = 'AppointmentsTypes';", connection);
 
-            int exists = (int)checkTableCmd.ExecuteScalar();
+        int exists = (int)checkTableCmd.ExecuteScalar();
 
-            if (exists == 0)
-            {
-                using var createCmd = new SqlCommand(@"
+        if (exists == 0)
+        {
+            using var createCmd = new SqlCommand(@"
 -- 예약 종류 관리 테이블
 -- NOTE:
 -- 'AppointmentsTypes' 테이블명은 문법적으로는 다소 어색할 수 있으나,
@@ -109,52 +109,52 @@ CREATE TABLE [dbo].[AppointmentsTypes]
     [TenantId] BIGINT NULL
 );", connection);
 
-                createCmd.ExecuteNonQuery();
-                _logger.LogInformation("AppointmentsTypes table created.");
-            }
-            else
+            createCmd.ExecuteNonQuery();
+            _logger.LogInformation("AppointmentsTypes table created.");
+        }
+        else
+        {
+            var expectedColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                var expectedColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                {
-                    ["AppointmentTypeName"] = "NVARCHAR(50) NULL",
-                    ["IsActive"] = "BIT NULL",
-                    ["DateCreated"] = "DATETIME NULL",
-                    ["TenantId"] = "BIGINT NULL"
-                };
+                ["AppointmentTypeName"] = "NVARCHAR(50) NULL",
+                ["IsActive"] = "BIT NULL",
+                ["DateCreated"] = "DATETIME NULL",
+                ["TenantId"] = "BIGINT NULL"
+            };
 
-                foreach (var column in expectedColumns)
-                {
-                    using var checkColumnCmd = new SqlCommand(@"
+            foreach (var column in expectedColumns)
+            {
+                using var checkColumnCmd = new SqlCommand(@"
 SELECT COUNT(*)
 FROM INFORMATION_SCHEMA.COLUMNS
 WHERE TABLE_SCHEMA = 'dbo'
   AND TABLE_NAME = 'AppointmentsTypes'
   AND COLUMN_NAME = @ColumnName;", connection);
 
-                    checkColumnCmd.Parameters.AddWithValue("@ColumnName", column.Key);
+                checkColumnCmd.Parameters.AddWithValue("@ColumnName", column.Key);
 
-                    int columnExists = (int)checkColumnCmd.ExecuteScalar();
+                int columnExists = (int)checkColumnCmd.ExecuteScalar();
 
-                    if (columnExists == 0)
-                    {
-                        using var alterCmd = new SqlCommand($@"
+                if (columnExists == 0)
+                {
+                    using var alterCmd = new SqlCommand($@"
 ALTER TABLE [dbo].[AppointmentsTypes]
 ADD [{column.Key}] {column.Value};", connection);
 
-                        alterCmd.ExecuteNonQuery();
-                        _logger.LogInformation("Column [{Column}] added to AppointmentsTypes table.", column.Key);
-                    }
+                    alterCmd.ExecuteNonQuery();
+                    _logger.LogInformation("Column [{Column}] added to AppointmentsTypes table.", column.Key);
                 }
-
-                EnsurePrimaryKeyOnId(connection);
-                EnsureIsActiveDefault(connection);
-                EnsureDateCreatedDefault(connection);
             }
-        }
 
-        private void EnsurePrimaryKeyOnId(SqlConnection connection)
-        {
-            using var cmd = new SqlCommand(@"
+            EnsurePrimaryKeyOnId(connection);
+            EnsureIsActiveDefault(connection);
+            EnsureDateCreatedDefault(connection);
+        }
+    }
+
+    private void EnsurePrimaryKeyOnId(SqlConnection connection)
+    {
+        using var cmd = new SqlCommand(@"
 IF EXISTS (
     SELECT 1
     FROM INFORMATION_SCHEMA.COLUMNS
@@ -175,12 +175,12 @@ BEGIN
     END
 END", connection);
 
-            cmd.ExecuteNonQuery();
-        }
+        cmd.ExecuteNonQuery();
+    }
 
-        private void EnsureIsActiveDefault(SqlConnection connection)
-        {
-            using var cmd = new SqlCommand(@"
+    private void EnsureIsActiveDefault(SqlConnection connection)
+    {
+        using var cmd = new SqlCommand(@"
 IF EXISTS (
     SELECT 1
     FROM INFORMATION_SCHEMA.COLUMNS
@@ -204,12 +204,12 @@ BEGIN
     END
 END", connection);
 
-            cmd.ExecuteNonQuery();
-        }
+        cmd.ExecuteNonQuery();
+    }
 
-        private void EnsureDateCreatedDefault(SqlConnection connection)
-        {
-            using var cmd = new SqlCommand(@"
+    private void EnsureDateCreatedDefault(SqlConnection connection)
+    {
+        using var cmd = new SqlCommand(@"
 IF EXISTS (
     SELECT 1
     FROM INFORMATION_SCHEMA.COLUMNS
@@ -233,48 +233,47 @@ BEGIN
     END
 END", connection);
 
-            cmd.ExecuteNonQuery();
-        }
+        cmd.ExecuteNonQuery();
+    }
 
-        public static void Run(IServiceProvider services, bool forMaster, string? optionalConnectionString = null)
+    public static void Run(IServiceProvider services, bool forMaster, string? optionalConnectionString = null)
+    {
+        try
         {
-            try
+            var logger = services.GetRequiredService<ILogger<AppointmentsTypesTableBuilder>>();
+            var config = services.GetRequiredService<IConfiguration>();
+
+            string connectionString;
+            if (!string.IsNullOrWhiteSpace(optionalConnectionString))
             {
-                var logger = services.GetRequiredService<ILogger<AppointmentsTypesTableBuilder>>();
-                var config = services.GetRequiredService<IConfiguration>();
-
-                string connectionString;
-                if (!string.IsNullOrWhiteSpace(optionalConnectionString))
-                {
-                    connectionString = optionalConnectionString!;
-                }
-                else
-                {
-                    var tempConnectionString = config.GetConnectionString("DefaultConnection");
-                    if (string.IsNullOrWhiteSpace(tempConnectionString))
-                    {
-                        throw new InvalidOperationException("DefaultConnection is not configured in appsettings.json.");
-                    }
-
-                    connectionString = tempConnectionString;
-                }
-
-                var builder = new AppointmentsTypesTableBuilder(connectionString, logger);
-
-                if (forMaster)
-                {
-                    builder.BuildMasterDatabase();
-                }
-                else
-                {
-                    builder.BuildTenantDatabases();
-                }
+                connectionString = optionalConnectionString!;
             }
-            catch (Exception ex)
+            else
             {
-                var fallbackLogger = services.GetService<ILogger<AppointmentsTypesTableBuilder>>();
-                fallbackLogger?.LogError(ex, "Error running AppointmentsTypesTableBuilder.Run");
+                var tempConnectionString = config.GetConnectionString("DefaultConnection");
+                if (string.IsNullOrWhiteSpace(tempConnectionString))
+                {
+                    throw new InvalidOperationException("DefaultConnection is not configured in appsettings.json.");
+                }
+
+                connectionString = tempConnectionString;
             }
+
+            var builder = new AppointmentsTypesTableBuilder(connectionString, logger);
+
+            if (forMaster)
+            {
+                builder.BuildMasterDatabase();
+            }
+            else
+            {
+                builder.BuildTenantDatabases();
+            }
+        }
+        catch (Exception ex)
+        {
+            var fallbackLogger = services.GetService<ILogger<AppointmentsTypesTableBuilder>>();
+            fallbackLogger?.LogError(ex, "Error running AppointmentsTypesTableBuilder.Run");
         }
     }
 }
