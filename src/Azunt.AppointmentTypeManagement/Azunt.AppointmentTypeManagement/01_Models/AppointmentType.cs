@@ -1,20 +1,19 @@
 ﻿using System.ComponentModel.DataAnnotations;
 
-namespace Azunt.AppointmentTypeManagement
+namespace Azunt.AppointmentTypeManagement;
+
+public class AppointmentType
 {
-    public class AppointmentType
-    {
-        [Key]
-        public long Id { get; set; }
+    [Key]
+    public long Id { get; set; }
 
-        [Required]
-        [MaxLength(50)]
-        public string? AppointmentTypeName { get; set; }
+    [Required]
+    [MaxLength(50)]
+    public string? AppointmentTypeName { get; set; }
 
-        [Required]
-        public bool IsActive { get; set; }
+    [Required]
+    public bool IsActive { get; set; }
 
-        [Required]
-        public DateTime DateCreated { get; set; }
-    }
+    [Required]
+    public DateTime DateCreated { get; set; }
 }
